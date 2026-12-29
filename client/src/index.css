@@ -55,10 +55,16 @@ h2 {
 
 select {
   font: inherit;
+  max-width: 100%;
   padding: 6px 10px;
   border: 1px solid #c6cfd9;
   border-radius: 6px;
   background: #fff;
+}
+
+:is(button, select, input):focus-visible {
+  outline: 2px solid #1f5fd6;
+  outline-offset: 2px;
 }
 
 .grid {
@@ -86,6 +92,7 @@ select {
 
 .banner {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
@@ -126,6 +133,7 @@ select {
 
 .list-item {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
@@ -238,6 +246,7 @@ select {
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 

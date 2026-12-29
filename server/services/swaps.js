@@ -12,11 +12,13 @@ function httpError(status, message) {
 }
 
 function isValidId(id) {
-  return typeof id === 'string' && mongoose.Types.ObjectId.isValid(id);
+  return typeof id === 'string' && /^[a-f\d]{24}$/i.test(id);
 }
 
 async function saveMatchedProposals() {
-  const openOffers = await Offer.find({ status: 'open' }).lean();
+  // An offer stays open after its shift starts, so leave those out of matching.
+  const upcoming = await Shift.find({ start: { $gt: new Date() } }).distinct('_id');
+  const openOffers = await Offer.find({ status: 'open', shift: { $in: upcoming } }).lean();
   const loops = findLoops(openOffers);
   if (loops.length === 0) return 0;
 
@@ -93,8 +95,15 @@ async function createOffer(userId, { shiftId, wantedShiftIds }) {
     throw err;
   }
 
-  const proposalsCreated = await saveMatchedProposals();
-  return { offer, proposalsCreated };
+  // The offer is already saved. If matching fails, don't report the whole request
+  // as failed. The next new offer runs matching again.
+  try {
+    const proposalsCreated = await saveMatchedProposals();
+    return { offer, proposalsCreated };
+  } catch (err) {
+    console.error('Matching failed:', err);
+    return { offer, proposalsCreated: 0, matchingFailed: true };
+  }
 }
 
 async function cancelOffer(userId, offerId) {

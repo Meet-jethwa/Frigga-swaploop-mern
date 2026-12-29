@@ -1,12 +1,44 @@
 # SwapLoop
 
-MERN app for swapping employee work shifts directly (2-way) or in 3-person loops. Built using **CodeZero AI IDE**.
+MERN app for swapping employee work shifts directly (2-way) or in 3-person loops. Built with the **Code0 VS Code extension**.
+
+## Features
+
+- Offer an upcoming shift and select one or more future shifts you want in return.
+- Automatic matching of 2-way and 3-way swap loops (skipping offers whose shift has started).
+- A swap completes only after every participant accepts, in a single MongoDB transaction.
+- Rejects swaps that would create overlapping shifts or touch stale/started shifts.
+- Cancel an open offer (cancelling its pending proposals) or reject a proposal.
+- Disables **Accept** in the UI on pending proposals with started or missing shifts.
+
+**Why 3-way matters:** Alice wants Carol's shift, Carol wants Dave's, and Dave wants Alice's. No two of them can swap directly because neither has what the other wants, but all three can swap in a single circle where everyone gets their preferred shift.
 
 ## Stack
 
-- **Backend:** Node.js, Express, Mongoose, MongoDB (replica set required for transactions)
-- **Frontend:** React + Vite (`fetch` and native form inputs, no UI or state libraries)
-- **Tests:** Jest, Supertest, `mongodb-memory-server` (single-node replica set)
+- **Backend:** Node.js, Express 5, Mongoose 9, MongoDB (replica set required for transactions)
+- **Frontend:** React 19 + Vite 6 (`fetch` and native form inputs, no UI or state libraries)
+- **Tests:** Jest 30, Supertest 7, `mongodb-memory-server` (single-node replica set)
+
+## Architecture
+
+```text
++-----------------------+       /api (Vite dev proxy)       +-------------------------+
+| React + Vite (client) | --------------------------------> | Express API (server)    |
+|  App.jsx              |                                   |  routes/api.js          |
+|  api.js / format.js   |                                   |  controllers/*.js       |
+|  components/          |                                   |  services/swaps.js      |
+|   MyShifts.jsx        |                                   |  services/matching.js   |
+|   CreateOffer.jsx     |                                   +------------+------------+
+|   Proposals.jsx       |                                                |
++-----------------------+                                      Mongoose (transactions)
+                                                                         |
+                                                                         v
+                                                            +-------------------------+
+                                                            | MongoDB Replica Set     |
+                                                            |  users / shifts         |
+                                                            |  offers / proposals     |
+                                                            +-------------------------+
+```
 
 ## Folder Structure
 
@@ -15,28 +47,35 @@ server/
   models/       User, Shift, Offer, Proposal schemas & indexes
   services/     matching.js (pure loop finder), swaps.js (create/cancel/accept/reject logic)
   controllers/  HTTP handlers for users, shifts, offers, proposals
-  routes/       Express router (/api) with x-user-id lookup
-  tests/        Unit and integration tests
+  routes/       Express router (/api) with x-user-id validation & lookup
+  tests/        api.test.js, models.test.js, matching.test.js, edge.test.js
   app.js        Express app export (used by index.js and Supertest)
   index.js      Server entrypoint
   seed.js       Sample data generator (4 users, 8 shifts, 5 open offers, 2 proposals)
 client/
-  src/          Single-page React UI
+  src/
+    api.js      fetch wrapper sending x-user-id and JSON error handling
+    format.js   UTC date/time and shift formatting helpers
+    App.jsx     State, data loading, and mutation handlers
+    components/ MyShifts.jsx, CreateOffer.jsx, Proposals.jsx
+    index.css   Plain CSS layout, focus-visible rings, responsive rules
 ```
 
 ## Setup
 
 ### Prerequisites
 
-- Node.js 20.19+ (tested with Node 24)
-- A MongoDB **replica set** connection string in `MONGODB_URI` (defaults to `mongodb://127.0.0.1:27017/swaploop`). Multi-document transactions require a replica set — standalone `mongod` will fail on offer cancellation and proposal acceptance. MongoDB Atlas works out of the box; for local MongoDB, start `mongod --replSet rs0` and run `rs.initiate()` once in `mongosh`.
+- Node.js 20.19+ (verified with Node v24.21.0)
+- A MongoDB **replica set** connection string in `MONGODB_URI`. Both `server/index.js` and `server/seed.js` default to `mongodb://127.0.0.1:27017/swaploop` (without `?replicaSet=rs0`), so pass `MONGODB_URI` explicitly for a local replica set. Standalone `mongod` will fail on offer cancellation and proposal acceptance because multi-document transactions require a replica set. MongoDB Atlas works out of the box; locally, start `mongod --replSet rs0` and run `rs.initiate()` once in `mongosh`.
 
 ### Install dependencies
 
 ```bash
-npm install
-npm --prefix client install
+npm ci
+npm --prefix client ci
 ```
+
+(`npm install` also works if you are updating lockfiles.)
 
 ### Seed sample data
 
@@ -74,13 +113,15 @@ Tests start an in-memory MongoDB replica set via `mongodb-memory-server`, so no 
 npm test
 ```
 
+Current suite: **27/27 tests passing across 4 suites** (`api.test.js`, `models.test.js`, `matching.test.js`, `edge.test.js`).
+
 > Note: Tests pass `{ runtimeAdapters: { os } }` to `mongoose.connect()` because Jest's VM sandbox blocks MongoDB Node driver v7's dynamic `import('os')`.
 
-## Architecture
+## Design Details
 
 ### Data Models
 
-- **User:** `name`
+- **User:** `name`, `swapVersion` (incremented per participant inside `acceptProposal`'s transaction to prevent write-skew between concurrent swaps)
 - **Shift:** `owner`, `start`, `end` (UTC; validator enforces `end > start`)
 - **Offer:** `user`, `shift`, `wantedShifts[]` (non-empty), `status` (`open`, `closed`, `cancelled`). Partial unique index ensures at most one `open` offer per shift while preserving closed/cancelled history.
 - **Proposal:** unique `key`, 2–3 `legs[{ offer, from, to, shift }]`, `acceptedBy[]`, `status` (`pending`, `completed`, `rejected`, `cancelled`).
@@ -92,7 +133,8 @@ npm test
 - Edge `X -> Y` exists when offer `X` wants offer `Y`'s shift (`X`'s owner receives `Y`'s shift).
 - Finds directed cycles of length 2 or 3 where each user appears once.
 - Builds `key` from offer IDs in loop order, rotated so the smallest ID comes first while preserving direction (so both directions of a 3-way loop have distinct keys).
-- After `POST /api/offers` creates an offer, matching runs and saves new proposals with `insertMany(..., { ordered: false })`, ignoring duplicate-key (`11000`) errors so existing pending/rejected/completed/cancelled proposals are never overwritten.
+- After `POST /api/offers` creates an offer, `saveMatchedProposals()` filters to open offers whose shift starts in the future (`start > now`), runs `findLoops`, and inserts new proposals with `insertMany(..., { ordered: false })`, ignoring duplicate-key (`11000`) errors so existing pending/rejected/completed/cancelled proposals are never overwritten.
+- If matching fails after the offer is saved, `POST /api/offers` still returns `201` with `{ offer, proposalsCreated: 0, matchingFailed: true }` so the UI can report truthfully that the offer exists; the next offer triggers matching again.
 
 ### Accepting & Cancelling (`server/services/swaps.js`)
 
@@ -101,6 +143,7 @@ npm test
 1. Confirms the proposal exists (`404`), the caller is a participant (`403`), and status is `pending` (`409`).
 2. Adds the caller to `acceptedBy` with `$addToSet`.
 3. If every participant has accepted:
+   - Increments `swapVersion` on every participant so concurrent swaps sharing a user conflict and retry (preventing write-skew on the overlap check).
    - Verifies all offers are still `open`.
    - Verifies every shift still exists, has its expected `owner`, and starts in the future.
    - Checks that each participant's kept shifts do not overlap their incoming shift (`startA < endB && startB < endA`; back-to-back shifts are allowed).
@@ -111,14 +154,14 @@ npm test
 
 ### API
 
-Write endpoints require the `x-user-id` header (`400` if missing/invalid, `404` if user does not exist). `GET /api/proposals` filters to the caller's proposals when `x-user-id` is sent.
+All IDs (`x-user-id`, route `:id`, `shiftId`, `wantedShiftIds`) must be 24-character hex strings (`400` otherwise). Write endpoints require `x-user-id` (`404` if user does not exist). `GET /api/proposals` filters to the caller's proposals when `x-user-id` is sent.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/users` | List users sorted by name |
 | `GET` | `/api/shifts` | List all shifts (populated with `owner`) |
 | `GET` | `/api/offers` | List all offers (populated with `user`, `shift`, `wantedShifts`) |
-| `POST` | `/api/offers` | Create an offer (`{ shiftId, wantedShiftIds }`) and generate matching proposals |
+| `POST` | `/api/offers` | Create an offer (`{ shiftId, wantedShiftIds }`) and generate proposals (`matchingFailed: true` if matching throws) |
 | `DELETE` | `/api/offers/:id` | Cancel caller's open offer and its pending proposals |
 | `GET` | `/api/proposals` | List proposals (filtered by `x-user-id` when provided) |
 | `POST` | `/api/proposals/:id/accept` | Record caller's acceptance and execute swap once all accept |
@@ -129,6 +172,9 @@ Status codes: `400` invalid input, `403` not yours / not a participant, `404` mi
 ## Known Limitations
 
 - **No authentication:** The UI dropdown selects any user and sends `x-user-id` as a trusted header.
+- **No frontend tests:** Automated tests cover the models, matching, API, and edge cases; the React UI is verified manually and via `vite build`.
+- **Matching is not retried automatically:** If matching fails after an offer is saved, it runs again when the next offer is created.
+- **Started offers stay `open`:** Offers whose shift has started are excluded from new matching and cannot be accepted in the UI (Reject remains available) or on final backend accept (`409`), though their DB status stays `open` until cancelled.
 - **Replica set required:** MongoDB transactions fail on a standalone server without replica set mode enabled.
 - **UTC only:** Shift times are stored and rendered in UTC rather than local timezones.
 - **Loop size cap:** Only 2-way and 3-way loops are matched.
@@ -150,10 +196,12 @@ Status codes: `400` invalid input, `403` not yours / not a participant, `404` mi
 
 ## Code0 Usage
 
-This project was built in **CodeZero AI IDE** (Code0). Key activities performed:
+This project was built and refined with the **Code0 VS Code extension**.
 
-1. **Models and seed (Stage 1):** Code0 generated the four Mongoose schemas (`User`, `Shift`, `Offer` partial unique index, `Proposal` unique key) and `server/seed.js`, plus Jest tests. When Jest's VM sandbox blocked MongoDB Node driver v7's dynamic `import('os')` (causing `beforeAll` timeouts), we diagnosed the socket/heartbeat logs, verified the standalone repro outside Jest, and added `runtimeAdapters: { os }` to the test connection. **Outcome:** all model and seed tests pass on `mongodb-memory-server` as a replica set.
-2. **Loop matching (Stage 2):** Code0 implemented the pure `findLoops(offers)` function in `server/services/matching.js` and unit tests covering 2-way, 3-way, both directions of a 3-way loop, duplicate filtering, length-4 exclusion, and repeated-user exclusion. **Outcome:** unit tests pass and `seed.js` generates the 2 matching pending proposals automatically.
-3. **API and transactional swap logic (Stage 3):** Code0 built the Express routes, controllers, `server/services/swaps.js`, and Supertest integration suite (including concurrent final-accept races). We caught and fixed a test assertion (`proposalsCreated` is 4 new on Carol's offer, not 5 total), and added a fix that increments `User.swapVersion` on participants inside `acceptProposal`'s transaction to prevent write-skew between concurrent disjoint swaps. **Outcome:** 21/21 Jest tests pass, including the concurrent disjoint-swap overlap test.
-4. **React UI and review fixes (Stage 4):** Code0 built the single-page React + Vite UI using `fetch` and native inputs, and updated it to disable user switching while a request is in flight and reload data in mutation `catch` blocks. **Outcome:** `npm --prefix client run build` succeeds cleanly.
-5. **Live run and screenshots (Stage 5):** Because no MongoDB Atlas `MONGODB_URI` was provided, Code0 started the cached local `mongod` 8.3.16 binary as a single-node replica set (`rs0`) with an empty database directory, ran `npm run seed`, started the API (`:5000`) and Vite dev server (`:5173`), exercised creating an offer and completing the Alice/Bob 2-way swap in headless Chrome, and visually inspected all three captured screenshots (only a harmless `/favicon.ico` 404 appeared in the console). **Outcome:** end-to-end UI flow verified and documented with real screenshots.
+| Task | How Code0 helped | What I verified | Outcome |
+| --- | --- | --- | --- |
+| Models, seed, and test setup | Generated `User`, `Shift`, `Offer` (partial unique index), `Proposal` (unique `key`), `server/seed.js`, and Jest model tests using `mongodb-memory-server` as a replica set. | | Schema constraints and seed script pass in `server/tests/models.test.js`. |
+| 2-way and 3-way loop matching | Implemented the pure `findLoops(offers)` function and unit tests for loop rotation, both 3-way directions, duplicates, length-4 exclusion, and repeated users. | | Pure matching tests pass in `server/tests/matching.test.js` and power `seed.js`. |
+| Transactional swap API and concurrency | Built the Express API, `server/services/swaps.js` transactions, `User.swapVersion` write-skew guard, and Supertest concurrency tests. | | 2-way/3-way swaps and race-condition tests pass in `server/tests/api.test.js`. |
+| Started-shift fix and backend robustness | Excluded started shifts in `saveMatchedProposals()`, tightened `isValidId()` to strict 24-hex strings, added `matchingFailed` handling in `createOffer()`, and added edge-case tests. | | Regression test fails before the fix and passes after; all 27/27 Jest tests pass across 4 suites. |
+| Frontend modularization and UX polish | Split `App.jsx` into `api.js`, `format.js`, `MyShifts.jsx`, `CreateOffer.jsx`, and `Proposals.jsx`; disabled Accept on started/missing shifts; locked action buttons while busy; added `:focus-visible` and flex-wrap mobile CSS. | | `npm --prefix client run build` succeeds cleanly with zero warnings or errors. |

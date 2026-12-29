@@ -1,49 +1,8 @@
 import { useEffect, useState } from 'react';
-
-function formatUtcDate(date) {
-  return date.toLocaleDateString('en-US', {
-    timeZone: 'UTC',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
-
-function formatUtcTime(date) {
-  return date.toLocaleTimeString('en-GB', {
-    timeZone: 'UTC',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-}
-
-function formatShift(shift) {
-  const start = new Date(shift.start);
-  const end = new Date(shift.end);
-  const sameDay = start.toISOString().slice(0, 10) === end.toISOString().slice(0, 10);
-  if (sameDay) {
-    return `${formatUtcDate(start)}, ${formatUtcTime(start)}–${formatUtcTime(end)} UTC`;
-  }
-  return `${formatUtcDate(start)} ${formatUtcTime(start)} – ${formatUtcDate(end)} ${formatUtcTime(end)} UTC`;
-}
-
-async function apiFetch(path, { userId, method = 'GET', body } = {}) {
-  const headers = {};
-  if (userId) headers['x-user-id'] = userId;
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
-  }
-  return data;
-}
+import { apiFetch } from './api';
+import MyShifts from './components/MyShifts';
+import CreateOffer from './components/CreateOffer';
+import Proposals from './components/Proposals';
 
 export default function App() {
   const [users, setUsers] = useState([]);
@@ -159,7 +118,9 @@ export default function App() {
       setSelectedShiftId('');
       setWantedIds([]);
       setNotice(
-        result.proposalsCreated > 0
+        result.matchingFailed
+          ? 'Offer created, but matching could not run. It will run again with the next offer.'
+          : result.proposalsCreated > 0
           ? `Offer created (${result.proposalsCreated} new proposal${
               result.proposalsCreated === 1 ? '' : 's'
             } found).`
@@ -270,183 +231,40 @@ export default function App() {
       {loadingUsers ? (
         <p className="state-msg">Loading users...</p>
       ) : users.length === 0 ? (
-        <p className="state-msg">No users found. Run `npm run seed` to add sample data.</p>
+        error ? null : (
+          <p className="state-msg">No users found. Run `npm run seed` to add sample data.</p>
+        )
       ) : loadingData && shifts.length === 0 ? (
         <p className="state-msg">Loading shifts and proposals...</p>
       ) : (
         <main className="grid">
-          <section className="card">
-            <div className="section-head">
-              <h2>My Shifts</h2>
-              {loadingData && <span className="muted">Refreshing...</span>}
-            </div>
-            {myShifts.length === 0 ? (
-              <p className="state-msg">You have no shifts assigned.</p>
-            ) : (
-              <ul className="list">
-                {myShifts.map((shift) => {
-                  const openOffer = openOfferByShift.get(shift._id);
-                  const isPast = new Date(shift.start).getTime() <= now;
-                  return (
-                    <li key={shift._id} className="list-item">
-                      <div>
-                        <div className="shift-time">{formatShift(shift)}</div>
-                        <div className="meta">
-                          {isPast ? (
-                            <span className="badge badge-muted">Past shift</span>
-                          ) : openOffer ? (
-                            <span className="badge badge-open">Open offer</span>
-                          ) : (
-                            <span className="badge badge-muted">Available</span>
-                          )}
-                        </div>
-                      </div>
-                      {openOffer && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          disabled={busyKey === `cancel-${openOffer._id}`}
-                          onClick={() => handleCancelOffer(openOffer._id)}
-                        >
-                          {busyKey === `cancel-${openOffer._id}`
-                            ? 'Cancelling...'
-                            : 'Cancel offer'}
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
+          <MyShifts
+            shifts={myShifts}
+            openOfferByShift={openOfferByShift}
+            now={now}
+            busyKey={busyKey}
+            loading={loadingData}
+            onCancel={handleCancelOffer}
+          />
 
-          <section className="card">
-            <h2>Create Offer</h2>
-            {availableMyShifts.length === 0 ? (
-              <p className="state-msg">
-                No future unoffered shifts available. Cancel an open offer to re-list a shift.
-              </p>
-            ) : otherFutureShifts.length === 0 ? (
-              <p className="state-msg">No other employees have future shifts to swap for.</p>
-            ) : (
-              <form onSubmit={handleCreateOffer} className="form">
-                <label className="field">
-                  <span>Shift to offer</span>
-                  <select
-                    value={effectiveShiftId}
-                    onChange={(e) => setSelectedShiftId(e.target.value)}
-                    required
-                  >
-                    {availableMyShifts.map((shift) => (
-                      <option key={shift._id} value={shift._id}>
-                        {formatShift(shift)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+          <CreateOffer
+            myShifts={availableMyShifts}
+            otherShifts={otherFutureShifts}
+            selectedShiftId={effectiveShiftId}
+            onSelect={setSelectedShiftId}
+            wantedIds={wantedIds}
+            onToggle={toggleWanted}
+            busyKey={busyKey}
+            onSubmit={handleCreateOffer}
+          />
 
-                <fieldset className="fieldset">
-                  <legend>Shifts I want in return</legend>
-                  <div className="checkbox-list">
-                    {otherFutureShifts.map((shift) => (
-                      <label key={shift._id} className="checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={wantedIds.includes(shift._id)}
-                          onChange={() => toggleWanted(shift._id)}
-                        />
-                        <span>
-                          <strong>{shift.owner?.name}</strong> — {formatShift(shift)}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={
-                    busyKey === 'create-offer' || !effectiveShiftId || wantedIds.length === 0
-                  }
-                >
-                  {busyKey === 'create-offer' ? 'Creating...' : 'Create offer'}
-                </button>
-              </form>
-            )}
-          </section>
-
-          <section className="card card-wide">
-            <h2>My Proposals</h2>
-            {sortedProposals.length === 0 ? (
-              <p className="state-msg">
-                No swap proposals yet. Create an offer to search for 2-way or 3-way loops.
-              </p>
-            ) : (
-              <ul className="proposal-list">
-                {sortedProposals.map((proposal) => {
-                  const acceptedIds = new Set(proposal.acceptedBy.map((u) => u._id));
-                  const acceptedNames = proposal.acceptedBy.map((u) => u.name);
-                  const alreadyAccepted = acceptedIds.has(userId);
-                  const totalParticipants = proposal.legs.length;
-                  const acceptBusy = busyKey === `accept-${proposal._id}`;
-                  const rejectBusy = busyKey === `reject-${proposal._id}`;
-
-                  return (
-                    <li key={proposal._id} className="proposal">
-                      <div className="proposal-head">
-                        <div className="proposal-tags">
-                          <span className="badge badge-muted">{totalParticipants}-way swap</span>
-                          <span className={`badge badge-${proposal.status}`}>
-                            {proposal.status}
-                          </span>
-                        </div>
-                        <span className="muted">
-                          Accepted ({acceptedNames.length}/{totalParticipants}):{' '}
-                          {acceptedNames.length > 0 ? acceptedNames.join(', ') : 'nobody yet'}
-                        </span>
-                      </div>
-
-                      <ul className="legs">
-                        {proposal.legs.map((leg) => (
-                          <li key={`${leg.shift?._id || leg.offer}-${leg.to?._id}`}>
-                            <strong>{leg.from?.name}</strong> gives{' '}
-                            {leg.shift ? formatShift(leg.shift) : 'shift'} →{' '}
-                            <strong>{leg.to?.name}</strong>
-                          </li>
-                        ))}
-                      </ul>
-
-                      {proposal.status === 'pending' && (
-                        <div className="actions">
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            disabled={alreadyAccepted || acceptBusy || rejectBusy}
-                            onClick={() => handleProposalAction(proposal._id, 'accept')}
-                          >
-                            {alreadyAccepted
-                              ? 'Accepted'
-                              : acceptBusy
-                                ? 'Accepting...'
-                                : 'Accept'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-danger"
-                            disabled={acceptBusy || rejectBusy}
-                            onClick={() => handleProposalAction(proposal._id, 'reject')}
-                          >
-                            {rejectBusy ? 'Rejecting...' : 'Reject'}
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
+          <Proposals
+            proposals={sortedProposals}
+            userId={userId}
+            now={now}
+            busyKey={busyKey}
+            onAction={handleProposalAction}
+          />
         </main>
       )}
     </div>

@@ -66,7 +66,7 @@ client/
 ### Prerequisites
 
 - Node.js 20.19+ (verified with Node v24.21.0)
-- A MongoDB **replica set** connection string in `MONGODB_URI`. Both `server/index.js` and `server/seed.js` default to `mongodb://127.0.0.1:27017/swaploop` (without `?replicaSet=rs0`), so pass `MONGODB_URI` explicitly for a local replica set. Standalone `mongod` will fail on offer cancellation and proposal acceptance because multi-document transactions require a replica set. MongoDB Atlas works out of the box; locally, start `mongod --replSet rs0` and run `rs.initiate()` once in `mongosh`.
+- A MongoDB **replica set** connection string in `MONGODB_URI`. Both `server/index.js` and `server/seed.js` default to `mongodb://127.0.0.1:27017/swaploop` (without `?replicaSet=rs0`), so pass `MONGODB_URI` explicitly for a local replica set. Standalone `mongod` will fail on offer cancellation and proposal acceptance because multi-document transactions require a replica set. MongoDB Atlas works out of the box; locally, start `mongod --replSet rs0 --dbpath <dir>` and run `rs.initiate()` once in `mongosh`.
 
 ### Install dependencies
 
@@ -81,16 +81,32 @@ npm --prefix client ci
 
 `seed.js` wipes all four collections (`User`, `Shift`, `Offer`, `Proposal`) and inserts 4 users (`Alice`, `Bob`, `Carol`, `Dave`), 8 future UTC shifts on distinct days, 5 open offers forming one 2-way loop (`Alice <-> Bob`) and one 3-way loop (`Alice -> Carol -> Dave -> Alice`), and the 2 matching pending proposals.
 
+Bash:
+
 ```bash
 MONGODB_URI="mongodb://127.0.0.1:27017/swaploop?replicaSet=rs0" npm run seed
+```
+
+PowerShell:
+
+```powershell
+$env:MONGODB_URI="mongodb://127.0.0.1:27017/swaploop?replicaSet=rs0"; npm run seed
 ```
 
 ### Run the app
 
 In one terminal, start the API (port `5000`, override with `PORT`):
 
+Bash:
+
 ```bash
 MONGODB_URI="mongodb://127.0.0.1:27017/swaploop?replicaSet=rs0" npm start
+```
+
+PowerShell:
+
+```powershell
+$env:MONGODB_URI="mongodb://127.0.0.1:27017/swaploop?replicaSet=rs0"; npm start
 ```
 
 In a second terminal, start the React dev server (proxies `/api` to `http://127.0.0.1:5000`):
@@ -200,8 +216,8 @@ This project was built and refined with the **Code0 VS Code extension**.
 
 | Task | How Code0 helped | What I verified | Outcome |
 | --- | --- | --- | --- |
-| Models, seed, and test setup | Generated `User`, `Shift`, `Offer` (partial unique index), `Proposal` (unique `key`), `server/seed.js`, and Jest model tests using `mongodb-memory-server` as a replica set. | | Schema constraints and seed script pass in `server/tests/models.test.js`. |
-| 2-way and 3-way loop matching | Implemented the pure `findLoops(offers)` function and unit tests for loop rotation, both 3-way directions, duplicates, length-4 exclusion, and repeated users. | | Pure matching tests pass in `server/tests/matching.test.js` and power `seed.js`. |
-| Transactional swap API and concurrency | Built the Express API, `server/services/swaps.js` transactions, `User.swapVersion` write-skew guard, and Supertest concurrency tests. | | 2-way/3-way swaps and race-condition tests pass in `server/tests/api.test.js`. |
-| Started-shift fix and backend robustness | Excluded started shifts in `saveMatchedProposals()`, tightened `isValidId()` to strict 24-hex strings, added `matchingFailed` handling in `createOffer()`, and added edge-case tests. | | Regression test fails before the fix and passes after; all 27/27 Jest tests pass across 4 suites. |
-| Frontend modularization and UX polish | Split `App.jsx` into `api.js`, `format.js`, `MyShifts.jsx`, `CreateOffer.jsx`, and `Proposals.jsx`; disabled Accept on started/missing shifts; locked action buttons while busy; added `:focus-visible` and flex-wrap mobile CSS. | | `npm --prefix client run build` succeeds cleanly with zero warnings or errors. |
+| Models, seed, and test setup | Generated `User`, `Shift`, `Offer` (partial unique index), `Proposal` (unique `key`), `server/seed.js`, and Jest model tests using `mongodb-memory-server` as a replica set. | I ran the seed and confirmed 4 users, 8 shifts, 5 offers and 2 proposals in MongoDB. | Schema constraints and seed script pass in `server/tests/models.test.js`. |
+| 2-way and 3-way loop matching | Implemented the pure `findLoops(offers)` function and unit tests for loop rotation, both 3-way directions, duplicates, length-4 exclusion, and repeated users. | I traced the seeded 3-way loop through matching.js and matched it to the proposal in the UI. | Pure matching tests pass in `server/tests/matching.test.js` and power `seed.js`. |
+| Transactional swap API and concurrency | Built the Express API, `server/services/swaps.js` transactions, `User.swapVersion` write-skew guard, and Supertest concurrency tests. | I completed a 3-way swap and confirmed all three shifts changed owners. | 2-way/3-way swaps and race-condition tests pass in `server/tests/api.test.js`. |
+| Started-shift fix and backend robustness | Excluded started shifts in `saveMatchedProposals()`, tightened `isValidId()` to strict 24-hex strings, added `matchingFailed` handling in `createOffer()`, and added edge-case tests. | I read the future-shift filter and ran edge.test.js; its tests passed. | Regression test fails before the fix and passes after; all 27/27 Jest tests pass across 4 suites. |
+| Frontend modularization and UX polish | Split `App.jsx` into `api.js`, `format.js`, `MyShifts.jsx`, `CreateOffer.jsx`, and `Proposals.jsx`; disabled Accept on started/missing shifts; locked action buttons while busy; added `:focus-visible` and flex-wrap mobile CSS. | I created, cancelled, accepted and rejected in the browser and checked the screen updated. | `npm --prefix client run build` succeeds cleanly. |

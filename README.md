@@ -115,18 +115,15 @@ In a second terminal, start the React dev server (proxies `/api` to `http://127.
 npm --prefix client run dev
 ```
 
-Open the URL printed by Vite (default `http://localhost:5173`). To build the frontend bundle:
+Open the URL printed by Vite (default `http://localhost:5173`).
 
-```bash
-npm --prefix client run build
-```
-
-## Running Tests
+## Tests and build
 
 Tests start an in-memory MongoDB replica set via `mongodb-memory-server`, so no local MongoDB server is needed:
 
 ```bash
 npm test
+npm --prefix client run build
 ```
 
 Current suite: **27/27 tests passing across 4 suites** (`api.test.js`, `models.test.js`, `matching.test.js`, `edge.test.js`).
